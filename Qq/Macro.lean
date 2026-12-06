@@ -141,7 +141,7 @@ meta partial def unquoteLevel (e : Expr) : UnquoteM Level := do
   if let some l := (← get).levelSubst[e]? then
     return l
   if e.isAppOfArity ``Level.zero 0 then pure .zero
-  else if e.isAppOfArity ``Level.succ 1 then return .succ (← unquoteLevel (e.getArg! 1))
+  else if e.isAppOfArity ``Level.succ 1 then return .succ (← unquoteLevel (e.getArg! 0))
   else if e.isAppOfArity ``Level.max 2 then return .max (← unquoteLevel (e.getArg! 0)) (← unquoteLevel (e.getArg! 1))
   else if e.isAppOfArity ``Level.imax 2 then return .imax (← unquoteLevel (e.getArg! 0)) (← unquoteLevel (e.getArg! 1))
   else if e.isAppOfArity ``Level.param 1 then return .param (← reduceEval (e.getArg! 0))
