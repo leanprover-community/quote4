@@ -141,7 +141,7 @@ meta partial def unquoteLevel (e : Expr) : UnquoteM Level := do
   if let some l := (← get).levelSubst[e]? then
     return l
   if e.isAppOfArity ``Level.zero 0 then pure .zero
-  else if e.isAppOfArity ``Level.succ 1 then return .succ (← unquoteLevel (e.getArg! 0))
+  else if e.isAppOfArity ``Level.succ 1 then return .succ (← unquoteLevel (e.getArg! 1))
   else if e.isAppOfArity ``Level.max 2 then return .max (← unquoteLevel (e.getArg! 0)) (← unquoteLevel (e.getArg! 1))
   else if e.isAppOfArity ``Level.imax 2 then return .imax (← unquoteLevel (e.getArg! 0)) (← unquoteLevel (e.getArg! 1))
   else if e.isAppOfArity ``Level.param 1 then return .param (← reduceEval (e.getArg! 0))
@@ -170,7 +170,7 @@ meta partial def unquoteLevelMVar (mvar : Expr) : UnquoteM Level := do
 
 end
 
-meta partial def unquoteLevelList (e : Expr) : UnquoteM (List Level) := do
+meta partial def unquoteLevelList (e : Expr) : UnquoteM (List Expr) := do
   let e ← whnf e
   if e.isAppOfArity ``List.nil 1 then
     pure []
@@ -260,6 +260,10 @@ meta partial def unquoteExpr (e : Expr) : UnquoteM Expr := do
       abstractedFVars := s.abstractedFVars.push fvarId
     }
     return fv
+  -- A runtime-computed `Expr` with a registered unquoted counterpart (e.g. `toTypeExpr α`
+  -- for a type variable `α` with a `ToExpr` instance) unquotes to that counterpart.
+  if let some e' := (← get).exprSubst[e]? then
+    return e'
   let e ← whnf e
   let .const c _ := e.getAppFn | throwError "unquoteExpr: {e} : {eTy}"
   let nargs := e.getAppNumArgs
@@ -271,13 +275,11 @@ meta partial def unquoteExpr (e : Expr) : UnquoteM Expr := do
     | ``Expr.app, 2 => return .app (← unquoteExpr (e.getArg! 0)) (← unquoteExpr (e.getArg! 1))
     | ``Expr.lam, 4 =>
       return .lam (← reduceEval (e.getArg! 0))
-        (← unquoteExpr (e.getArg! 1))
-        (← unquoteExpr (e.getArg! 2))
+        (← unquoteExpr (e.getArg! 1)) (← unquoteExpr (e.getArg! 2))
         (← reduceEval (e.getArg! 3))
     | ``Expr.forallE, 4 =>
       return .forallE (← reduceEval (e.getArg! 0))
-        (← unquoteExpr (e.getArg! 1))
-        (← unquoteExpr (e.getArg! 2))
+        (← unquoteExpr (e.getArg! 1)) (← unquoteExpr (e.getArg! 2))
         (← reduceEval (e.getArg! 3))
     | ``Expr.letE, 5 =>
       return .letE (← reduceEval (e.getArg! 0)) (← unquoteExpr (e.getArg! 1)) (← unquoteExpr (e.getArg! 2))
@@ -289,7 +291,7 @@ meta partial def unquoteExpr (e : Expr) : UnquoteM Expr := do
 
 end
 
-meta def substLevel (a : Name) (b : Level) : UnquoteM Unit :=
+meta def substLevel (a : Name) (b : Level) : UnquoteM Unit := do
   modify fun s => { s with
     levelSubst := .ofList <| s.levelSubst.toList
       |>.map fun (x, u) => (x, u.instantiateParams [a] [b])
@@ -344,14 +346,42 @@ meta def unquoteLCtx : UnquoteM Unit := do
         exprBackSubst := s.exprBackSubst.insert fv (.unquoted (mkApp2 (.const ``Eq.refl [tyLevel]) ty lhs))
         -- exprSubst := s.exprSubst.insert fv fv
       }
-    else
-      let .succ u ← getLevel ty | pure ()
-      let LOption.some inst ← trySynthInstance (mkApp (.const ``ToExpr [u]) ty) | pure ()
+    else if whnfTy.isSort then
+      -- A type variable `α : Type u` whose `ToExpr` instance is in scope is kept in the
+      -- unquoted context; occurrences of `α` quote to `toTypeExpr α` (the quoted form of
+      -- its type), and `toTypeExpr α` itself unquotes back to `α`. Without this the
+      -- variable is dropped, leaving dangling free variables in the unquoted context.
+      let .succ u ← getLevel fv | pure ()
+      let LOption.some inst ← trySynthInstance (mkApp (.const ``ToExpr [u]) fv) | pure ()
+      let quotedTy ← whnf (mkApp2 (.const ``ToExpr.toTypeExpr [u]) fv inst)
       modify fun s => { s with
         unquoted := s.unquoted.addDecl (ldecl.setUserName (addDollar ldecl.userName))
-        exprBackSubst := s.exprBackSubst.insert fv (.quoted (mkApp3 (.const ``toExpr [u]) ty inst fv))
-        exprSubst := s.exprSubst.insert fv fv
+        exprBackSubst := s.exprBackSubst.insert fv (.quoted quotedTy)
+        exprSubst := s.exprSubst.insert quotedTy fv
       }
+    else
+      let toExpr? ← (do
+        let .succ u ← getLevel ty | return none
+        let LOption.some inst ← trySynthInstance (mkApp (.const ``ToExpr [u]) ty) | return none
+        return some (u, inst))
+      match toExpr? with
+      | some (u, inst) =>
+        modify fun s => { s with
+          unquoted := s.unquoted.addDecl (ldecl.setUserName (addDollar ldecl.userName))
+          exprBackSubst := s.exprBackSubst.insert fv (.quoted (mkApp3 (.const ``toExpr [u]) ty inst fv))
+          exprSubst := s.exprSubst.insert fv fv
+        }
+      | none =>
+        -- A class instance (e.g. `[ToExpr α]`) is kept in the unquoted context whenever
+        -- its type only mentions variables that are present there, so that instance
+        -- resolution and instance projections (`toExpr`, `toTypeExpr`) can use it while
+        -- the quotation body is elaborated. It cannot be used in antiquotations itself.
+        if let some _ ← isClass? whnfTy then
+          let fvarIds := (← whnfTy.collectFVars.run {}).2.fvarIds
+          let unquotedCtx := (← get).unquoted
+          if fvarIds.all fun fid => (unquotedCtx.find? fid).isSome then
+            modify fun s => { s with
+              unquoted := s.unquoted.addDecl (ldecl.setUserName (addDollar ldecl.userName)) }
 
 meta def isLevelFVar (n : Name) : MetaM (Option Expr) := do
   match (← getLCtx).findFromUserName? n with
@@ -419,7 +449,7 @@ meta partial def quoteExpr : Expr → QuoteM Expr
   | .proj n i e => return mkApp3 (.const ``Expr.proj []) (toExpr n) (toExpr i) (← quoteExpr e)
   | .mdata _ e => quoteExpr e
 
-/--
+/-
 Translates an arbitrary local context to a context of
 Q-annotated expressions. Used by `by_elabq` and `run_tacq`.
 -/
@@ -599,7 +629,7 @@ elab_rules : term <= expectedType
       throwError "Q(.) has type Type, expected type is{indentExpr expectedType}"
     commitIfDidNotPostpone do Impl.macro t expectedType
 
-/-- `a =Q b` says that `a` and `b` are definitionally equal. -/
+/-- `a =Q b` says that the levels `a` and `b` are definitionally equal. -/
 scoped notation a:50 " =Q " b:51 => QuotedDefEq q(a) q(b)
 
 namespace Impl
