@@ -170,7 +170,7 @@ meta partial def unquoteLevelMVar (mvar : Expr) : UnquoteM Level := do
 
 end
 
-meta partial def unquoteLevelList (e : Expr) : UnquoteM (List Expr) := do
+meta partial def unquoteLevelList (e : Expr) : UnquoteM (List Level) := do
   let e ← whnf e
   if e.isAppOfArity ``List.nil 1 then
     pure []
@@ -275,11 +275,13 @@ meta partial def unquoteExpr (e : Expr) : UnquoteM Expr := do
     | ``Expr.app, 2 => return .app (← unquoteExpr (e.getArg! 0)) (← unquoteExpr (e.getArg! 1))
     | ``Expr.lam, 4 =>
       return .lam (← reduceEval (e.getArg! 0))
-        (← unquoteExpr (e.getArg! 1)) (← unquoteExpr (e.getArg! 2))
+        (← unquoteExpr (e.getArg! 1))
+        (← unquoteExpr (e.getArg! 2))
         (← reduceEval (e.getArg! 3))
     | ``Expr.forallE, 4 =>
       return .forallE (← reduceEval (e.getArg! 0))
-        (← unquoteExpr (e.getArg! 1)) (← unquoteExpr (e.getArg! 2))
+        (← unquoteExpr (e.getArg! 1))
+        (← unquoteExpr (e.getArg! 2))
         (← reduceEval (e.getArg! 3))
     | ``Expr.letE, 5 =>
       return .letE (← reduceEval (e.getArg! 0)) (← unquoteExpr (e.getArg! 1)) (← unquoteExpr (e.getArg! 2))
@@ -291,7 +293,7 @@ meta partial def unquoteExpr (e : Expr) : UnquoteM Expr := do
 
 end
 
-meta def substLevel (a : Name) (b : Level) : UnquoteM Unit := do
+meta def substLevel (a : Name) (b : Level) : UnquoteM Unit :=
   modify fun s => { s with
     levelSubst := .ofList <| s.levelSubst.toList
       |>.map fun (x, u) => (x, u.instantiateParams [a] [b])
@@ -449,7 +451,7 @@ meta partial def quoteExpr : Expr → QuoteM Expr
   | .proj n i e => return mkApp3 (.const ``Expr.proj []) (toExpr n) (toExpr i) (← quoteExpr e)
   | .mdata _ e => quoteExpr e
 
-/-
+/--
 Translates an arbitrary local context to a context of
 Q-annotated expressions. Used by `by_elabq` and `run_tacq`.
 -/
@@ -629,7 +631,7 @@ elab_rules : term <= expectedType
       throwError "Q(.) has type Type, expected type is{indentExpr expectedType}"
     commitIfDidNotPostpone do Impl.macro t expectedType
 
-/-- `a =Q b` says that the levels `a` and `b` are definitionally equal. -/
+/-- `a =Q b` says that `a` and `b` are definitionally equal. -/
 scoped notation a:50 " =Q " b:51 => QuotedDefEq q(a) q(b)
 
 namespace Impl
