@@ -260,6 +260,10 @@ meta partial def unquoteExpr (e : Expr) : UnquoteM Expr := do
       abstractedFVars := s.abstractedFVars.push fvarId
     }
     return fv
+  -- A runtime-computed `Expr` with a registered unquoted counterpart (e.g. `toTypeExpr α`
+  -- for a type variable `α` with a `ToExpr` instance) unquotes to that counterpart.
+  if let some e' := (← get).exprSubst[e]? then
+    return e'
   let e ← whnf e
   let .const c _ := e.getAppFn | throwError "unquoteExpr: {e} : {eTy}"
   let nargs := e.getAppNumArgs
@@ -344,14 +348,42 @@ meta def unquoteLCtx : UnquoteM Unit := do
         exprBackSubst := s.exprBackSubst.insert fv (.unquoted (mkApp2 (.const ``Eq.refl [tyLevel]) ty lhs))
         -- exprSubst := s.exprSubst.insert fv fv
       }
-    else
-      let .succ u ← getLevel ty | pure ()
-      let LOption.some inst ← trySynthInstance (mkApp (.const ``ToExpr [u]) ty) | pure ()
+    else if whnfTy.isSort then
+      -- A type variable `α : Type u` whose `ToExpr` instance is in scope is kept in the
+      -- unquoted context; occurrences of `α` quote to `toTypeExpr α` (the quoted form of
+      -- its type), and `toTypeExpr α` itself unquotes back to `α`. Without this the
+      -- variable is dropped, leaving dangling free variables in the unquoted context.
+      let .succ u ← getLevel fv | pure ()
+      let LOption.some inst ← trySynthInstance (mkApp (.const ``ToExpr [u]) fv) | pure ()
+      let quotedTy ← whnf (mkApp2 (.const ``ToExpr.toTypeExpr [u]) fv inst)
       modify fun s => { s with
         unquoted := s.unquoted.addDecl (ldecl.setUserName (addDollar ldecl.userName))
-        exprBackSubst := s.exprBackSubst.insert fv (.quoted (mkApp3 (.const ``toExpr [u]) ty inst fv))
-        exprSubst := s.exprSubst.insert fv fv
+        exprBackSubst := s.exprBackSubst.insert fv (.quoted quotedTy)
+        exprSubst := s.exprSubst.insert quotedTy fv
       }
+    else
+      let toExpr? ← (do
+        let .succ u ← getLevel ty | return none
+        let LOption.some inst ← trySynthInstance (mkApp (.const ``ToExpr [u]) ty) | return none
+        return some (u, inst))
+      match toExpr? with
+      | some (u, inst) =>
+        modify fun s => { s with
+          unquoted := s.unquoted.addDecl (ldecl.setUserName (addDollar ldecl.userName))
+          exprBackSubst := s.exprBackSubst.insert fv (.quoted (mkApp3 (.const ``toExpr [u]) ty inst fv))
+          exprSubst := s.exprSubst.insert fv fv
+        }
+      | none =>
+        -- A class instance (e.g. `[ToExpr α]`) is kept in the unquoted context whenever
+        -- its type only mentions variables that are present there, so that instance
+        -- resolution and instance projections (`toExpr`, `toTypeExpr`) can use it while
+        -- the quotation body is elaborated. It cannot be used in antiquotations itself.
+        if let some _ ← isClass? whnfTy then
+          let fvarIds := (← whnfTy.collectFVars.run {}).2.fvarIds
+          let unquotedCtx := (← get).unquoted
+          if fvarIds.all fun fid => (unquotedCtx.find? fid).isSome then
+            modify fun s => { s with
+              unquoted := s.unquoted.addDecl (ldecl.setUserName (addDollar ldecl.userName)) }
 
 meta def isLevelFVar (n : Name) : MetaM (Option Expr) := do
   match (← getLCtx).findFromUserName? n with
