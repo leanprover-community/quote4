@@ -28,6 +28,24 @@ private meta def mkLetFVarsFromValues (values : Array Expr) (body : Expr) : Meta
   withLCtx ctxLet #[] <| mkLetFVars fvars body
 
 /--
+Drop declarations whose types or values contain unassigned metavariables. Such
+declarations cannot be quoted, and skipping them is preferable to failing the
+whole command when they are not used by the quoted code.
+-/
+private meta def dropMVarDecls (lctx : LocalContext) : MetaM LocalContext := do
+  let mut result := LocalContext.empty
+  for decl in lctx do
+    let type ← instantiateMVars decl.type
+    let mut decl := decl.setType type
+    if decl.isLet then
+      let value ← instantiateMVars decl.value
+      decl := decl.setValue value
+      if value.hasMVar then continue
+    if type.hasMVar then continue
+    result := result.addDecl decl
+  return result
+
+/--
 `by_elabq` is the Qq analogue to `by_elab` which allows executing arbitrary `TermElabM` code in
 place of a term. In contrast to `by_elab`, the local context can be directly accessed as quoted
 expressions and the return type is Q-annotated.
@@ -47,7 +65,7 @@ elab "by_elabq" e:doSeq : term <= expectedType => do
   let levelNames := (← Term.getLevelNames).reverse -- these are backwards!
   let (quotedCtx, assignments, quotedGoal) ← liftMetaM <| StateT.run'
         (s := { mayPostpone := false }) do
-    let (quotedCtx, assignments) ← Impl.quoteLCtx lctx levelNames
+    let (quotedCtx, assignments) ← Impl.quoteLCtx (← liftM (dropMVarDecls lctx)) levelNames
     let expectedType ← instantiateMVars expectedType
     let quotedGoal : Q(Type) ←
       if expectedType.hasMVar then pure q(TermElabM Expr)
@@ -97,7 +115,7 @@ elab_rules : tactic
     let target ← instantiateMVars (← goal.getType)
     let (quotedCtx, assignments, goalInfo?) ← liftMetaM <| StateT.run'
           (s := { mayPostpone := false }) do
-      let (quotedCtx, assignments) ← Impl.quoteLCtx lctx levelNames
+      let (quotedCtx, assignments) ← Impl.quoteLCtx (← liftM (dropMVarDecls lctx)) levelNames
       match gi with
       | none => return (quotedCtx, assignments, none)
       | some goalName =>
