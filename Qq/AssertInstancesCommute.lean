@@ -40,7 +40,8 @@ meta def findRedundantLocalInstQuoted? :
   (← findRedundantLocalInst?).mapM fun (fvar, inst) => do
   let ty ← withUnquotedLCtx do inferType (.fvar fvar)
   let u ← withUnquotedLCtx do getLevel ty
-  return ⟨fvar, ← quoteLevel u, ← quoteExpr ty, ← quoteExpr (.fvar fvar), ← quoteExpr inst⟩
+  let lhs ← quoteExpr (.fvar fvar)
+  return ⟨lhs.fvarId!, ← quoteLevel u, ← quoteExpr ty, lhs, ← quoteExpr inst⟩
 
 scoped syntax "assertInstancesCommuteImpl" term : term
 elab_rules : term <= expectedType | `(assertInstancesCommuteImpl $cont) => do

@@ -42,8 +42,8 @@ meta def delabQuoted : StateT UnquoteState DelabM Term := do
   let e ← getExpr
   -- `(failure : DelabM _)` is of course completely different than `(failure : MetaM _)`...
   let some newE ← (try some <$> unquoteExpr e catch _ => failure : UnquoteM _) | failure
-  let newLCtx := (← get).unquoted
-  withLCtx newLCtx (← determineLocalInstances newLCtx) do
+  let s ← get
+  withLCtx s.unquoted (← s.localInstances) do
     withTheReader SubExpr (fun s => { s with expr := newE }) delab
 
 meta def withDelabQuoted (k : StateT UnquoteState DelabM Term) : Delab :=

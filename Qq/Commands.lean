@@ -23,9 +23,9 @@ private meta def mkLetFVarsFromValues (values : Array Expr) (body : Expr) : Meta
   let ctxLet := ctx.foldl (init := LocalContext.empty) fun part decl =>
     part.addDecl (.ldecl decl.index decl.fvarId decl.userName
       decl.type values[decl.index]! false decl.kind)
-  let fvars : Array Expr := ctx.foldl (init := #[]) fun part decl =>
-    part.push (.fvar decl.fvarId)
-  withLCtx ctxLet #[] <| mkLetFVars fvars body
+  -- The callers have already instantiated the body. Build the lets without
+  -- installing new values for existing variables in MetaM.
+  return ctxLet.mkLambda ctx.getFVars body
 
 /--
 `by_elabq` is the Qq analogue to `by_elab` which allows executing arbitrary `TermElabM` code in

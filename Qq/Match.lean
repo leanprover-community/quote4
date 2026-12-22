@@ -109,25 +109,14 @@ def mkQqLets {γ : Q(Type)} : (decls : List PatVarDecl) → Q($(mkIsDefEqType de
     withLetHave fvarId userName (α := q(Quoted $ty)) q($acc.1) fun _ => mkQqLets decls q($acc.2) cb
   | [], _, cb => cb
 
--- FIXME: we're reusing fvarids here
-def replaceTempExprsByQVars : List PatVarDecl → Expr → Expr
-  | [], e => e
-  | { ty := some _, fvarId, .. } :: decls, e =>
-    ((replaceTempExprsByQVars decls e).abstract #[.fvar fvarId]).instantiate #[.fvar fvarId]
-  | { ty := none, .. } :: decls, e =>
-    replaceTempExprsByQVars decls e
-
 def makeMatchCode {γ : Q(Type)} {m : Q(Type → Type v)} (_instLift : Q(MonadLiftT MetaM $m)) (_instBind : Q(Bind $m))
     (decls : List PatVarDecl) (uTy : Q(Level)) (ty : Q(Quoted (.sort $uTy)))
     (pat discr : Q(Quoted $ty)) (alt : Q($m $γ)) (expectedType : Expr)
     (k : Expr → TermElabM Q($m $γ)) : TermElabM Q($m $γ) := do
-  let nextDecls : List PatVarDecl :=
-    decls.map fun decl => { decl with ty := decl.ty.map fun e => replaceTempExprsByQVars decls e }
   let next ← withLocalDecl (← mkFreshBinderName) default (mkIsDefEqType decls) (kind := .implDetail) fun fv => do
     let fv : Q($(mkIsDefEqType decls)) := fv
     -- note: cannot inline into `$body` due to leanprover/lean4#3827
-    let body ← mkQqLets nextDecls fv do
-      have pat : Q(Quoted $ty) := replaceTempExprsByQVars decls pat
+    let body ← mkQqLets decls fv do
       let (_, s) ← unquoteLCtx.run { mayPostpone := (← read).mayPostpone }
       let _discr' ← (unquoteExpr discr).run' s
       let _pat' ← (unquoteExpr pat).run' s
@@ -148,8 +137,8 @@ def makeMatchCode {γ : Q(Type)} {m : Q(Type → Type v)} (_instLift : Q(MonadLi
 def unquoteForMatch (et : Expr) : UnquoteM (LocalContext × LocalInstances × Expr) := do
   unquoteLCtx
   let newET ← unquoteExpr et
-  let newLCtx := (← get).unquoted
-  return (newLCtx, ← determineLocalInstances newLCtx, newET)
+  let s ← get
+  return (s.unquoted, ← s.localInstances, newET)
 
 def mkNAryFunctionType : Nat → MetaM Expr
   | 0 => mkFreshTypeMVar
@@ -245,8 +234,9 @@ scoped elab "_qq_match" pat:term " ← " e:term " | " alt:term " in " body:term 
 
   for ldecl in patVarDecls do
     let qty ← (quoteExpr ldecl.type).run s
-    oldPatVarDecls := oldPatVarDecls ++ [{ ty := some qty, fvarId := ldecl.fvarId, userName := ldecl.userName }]
-    s := { s with exprBackSubst := s.exprBackSubst.insert ldecl.toExpr (.quoted ldecl.toExpr) }
+    let fvarId ← mkFreshFVarId
+    oldPatVarDecls := oldPatVarDecls ++ [{ ty := some qty, fvarId, userName := ldecl.userName }]
+    s := { s with exprBackSubst := s.exprBackSubst.insert ldecl.toExpr (.quoted (.fvar fvarId)) }
 
   have m : Q(Type → Type) := emr.m
   have γ : Q(Type) := emr.returnType
